@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Oscar - Live Search Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0d14; --surface: #141829; --border: rgba(255,255,255,0.09);
+      --text: #e9ecf8; --muted: #98a1bf; --accent: #7c5cff; --cyan: #22d3ee; --green: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: "Inter", -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(900px 500px at 80% -10%, rgba(124,92,255,0.16), transparent 60%), var(--bg);
+      color: var(--text); min-height: 100vh;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; }
+    h1 { font-size: 1.5rem; margin: 0 0 4px; }
+    h1 span { color: var(--cyan); }
+    .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 22px; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, 0.6fr); gap: 20px; }
+    @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+    canvas { width: 100%; height: auto; display: block; border-radius: 10px; background: #0d1020; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    select, button {
+      font: inherit; padding: 9px 14px; border-radius: 9px; border: 1px solid var(--border);
+      background: #1b2138; color: var(--text); cursor: pointer;
+    }
+    button.primary { background: linear-gradient(135deg, var(--accent), #5b46e8); border-color: transparent; font-weight: 600; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 14px; }
+    .stat { background: #0d1020; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .stat .v { font-size: 1.15rem; font-weight: 700; }
+    .stat .l { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .feed { font-size: 0.8rem; color: var(--muted); display: grid; gap: 6px; max-height: 300px; overflow-y: auto; }
+    .feed .item { padding: 7px 9px; background: #0d1020; border-radius: 8px; border: 1px solid var(--border); line-height: 1.45; }
+    .feed .item b { color: var(--text); }
+    .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.76rem; color: var(--muted); margin-top: 10px; }
+    .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+    .status-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; background: rgba(124,92,255,0.15); color: var(--cyan); }
+    .status-pill.found { background: rgba(52,211,153,0.15); color: var(--green); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Oscar <span>·</span> autonomous search bot</h1>
+    <div class="sub">No map. The log is the map. Watch it explore a room it has never seen.</div>
+
+    <div class="controls">
+      <select id="scene">
+        {% for s in scenes %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
+      </select>
+      <button class="primary" id="run">Start search</button>
+      <span class="status-pill" id="status">idle</span>
+    </div>
+
+    <div class="layout">
+      <div class="card">
+        <canvas id="map" width="1040" height="640"></canvas>
+        <div class="legend">
+          <span><i style="background:#2a3354"></i>unknown</span>
+          <span><i style="background:#171c30"></i>seen floor</span>
+          <span><i style="background:#f87171"></i>wall</span>
+          <span><i style="background:rgba(34,211,238,0.35)"></i>camera view</span>
+          <span><i style="background:#7c5cff"></i>Oscar</span>
+          <span><i style="background:#34d399"></i>casualty</span>
+        </div>
+      </div>
+
+      <div>
+        <div class="card" style="margin-bottom: 20px;">
+          <div class="stats">
+            <div class="stat"><div class="v" id="s-step">0</div><div class="l">steps</div></div>
+            <div class="stat"><div class="v" id="s-seen">0</div><div class="l">cells seen</div></div>
+            <div class="stat"><div class="v" id="s-pos">-</div><div class="l">position</div></div>
+            <div class="stat"><div class="v" id="s-head">-</div><div class="l">heading</div></div>
+          </div>
+          <div class="feed" id="feed"><div class="item">Press “Start search”.</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const canvas = document.getElementById('map');
+const ctx = canvas.getContext('2d');
+const HEAD = ['EAST', 'NORTH', 'WEST', 'SOUTH'];
+let poll = null;
+
+function draw(state) {
+  const W = state.width || 26, H = state.height || 16;
+  const cw = canvas.width / W, ch = canvas.height / H;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) {
+    ctx.fillStyle = '#2a3354';
+    ctx.fillRect(x * cw, (H - 1 - y) * ch, cw, ch);
+  }
+  (state.seen_free || []).forEach(([x, y]) => {
+    ctx.fillStyle = '#171c30';
+    ctx.fillRect(x * cw, (H - 1 - y) * ch, cw, ch);
+  });
+  (state.seen_walls || []).forEach(([x, y]) => {
+    ctx.fillStyle = '#f87171';
+    ctx.fillRect(x * cw, (H - 1 - y) * ch, cw, ch);
+  });
+  (state.visible || []).forEach(([x, y]) => {
+    ctx.fillStyle = 'rgba(34,211,238,0.35)';
+    ctx.fillRect(x * cw, (H - 1 - y) * ch, cw, ch);
+  });
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  for (let x = 0; x <= W; x++) { ctx.beginPath(); ctx.moveTo(x * cw, 0); ctx.lineTo(x * cw, canvas.height); ctx.stroke(); }
+  for (let y = 0; y <= H; y++) { ctx.beginPath(); ctx.moveTo(0, y * ch); ctx.lineTo(canvas.width, y * ch); ctx.stroke(); }
+
+  if (state.target) {
+    const [tx, ty] = state.target;
+    ctx.fillStyle = '#34d399';
+    ctx.beginPath();
+    ctx.arc((tx + 0.5) * cw, (H - 1 - ty + 0.5) * ch, Math.min(cw, ch) * 0.32, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (state.pos) {
+    const [px, py] = state.pos;
+    const cx = (px + 0.5) * cw, cy = (H - 1 - py + 0.5) * ch;
+    const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]][state.heading];
+    ctx.fillStyle = '#7c5cff';
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.min(cw, ch) * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + dirs[0] * cw * 0.55, cy - dirs[1] * ch * 0.55);
+    ctx.stroke();
+  }
+}
+
+function renderFeed(log) {
+  const feed = document.getElementById('feed');
+  feed.innerHTML = (log || []).slice().reverse().map((e) => {
+    if (e.kind === 'sighting') {
+      const p = e.perception || {};
+      return `<div class="item"><b>step ${e.step}</b> · sighting at (${e.pos}) facing ${e.heading} · ${e.new_cells} new cells · ${p.target_visible ? 'TARGET VISIBLE' : 'no target'}</div>`;
+    }
+    if (e.kind === 'found') return `<div class="item"><b>step ${e.step}</b> · casualty located at (${e.target})</div>`;
+    if (e.kind === 'decision') return `<div class="item"><b>step ${e.step}</b> · ${e.action}${e.pos ? ` → (${e.pos})` : ''}${e.heading ? ` → ${e.heading}` : ''}</div>`;
+    if (e.kind === 'end') return `<div class="item"><b>end</b> · ${e.status} after ${e.steps} steps</div>`;
+    if (e.kind === 'start') return `<div class="item"><b>start</b> · ${e.scene} at (${e.pos}) facing ${HEAD[e.heading]}</div>`;
+    return '';
+  }).join('');
+}
+
+async function pollState() {
+  const res = await fetch('/api/state');
+  const state = await res.json();
+  if (state.status === 'idle') return;
+  draw(state);
+  renderFeed(state.log);
+  document.getElementById('s-step').textContent = state.step;
+  document.getElementById('s-seen').textContent = (state.seen_free || []).length;
+  document.getElementById('s-pos').textContent = state.pos ? `(${state.pos.join(', ')})` : '-';
+  document.getElementById('s-head').textContent = HEAD[state.heading] || '-';
+  const statusEl = document.getElementById('status');
+  statusEl.textContent = state.status;
+  statusEl.className = 'status-pill' + (state.found ? ' found' : '');
+  if (state.status !== 'running') {
+    clearInterval(poll);
+    poll = null;
+    document.getElementById('run').disabled = false;
+  }
+}
+
+document.getElementById('run').addEventListener('click', async () => {
+  const btn = document.getElementById('run');
+  btn.disabled = true;
+  const res = await fetch('/api/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scene: document.getElementById('scene').value }),
+  });
+  const data = await res.json();
+  if (!res.ok) { alert(data.error || 'Could not start'); btn.disabled = false; return; }
+  if (!poll) poll = setInterval(pollState, 300);
+});
+</script>
+</body>
+</html>
